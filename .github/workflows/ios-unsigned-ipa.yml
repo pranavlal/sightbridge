@@ -33,6 +33,10 @@ jobs:
         run: |
           app="$RUNNER_TEMP/sightbridge-derived/Build/Products/Release-iphoneos/SightBridge.app"
           test -d "$app"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = 'com.sightbridge.ios'
+          test "$(xcrun lipo -archs "$app/SightBridge")" = 'arm64'
+          test ! -e "$app/_CodeSignature"
+          test ! -e "$app/embedded.mobileprovision"
           mkdir -p "$RUNNER_TEMP/ipa/Payload"
           ditto "$app" "$RUNNER_TEMP/ipa/Payload/SightBridge.app"
           cd "$RUNNER_TEMP/ipa"
