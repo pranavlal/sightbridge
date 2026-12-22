@@ -1,0 +1,51 @@
+name: iOS unsigned IPA
+'on':
+  push:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-unsigned-ipa.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select Xcode 26.6
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.6'
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate project
+        run: xcodegen generate --spec ios/project.yml --project ios
+      - name: Build physical iPhone app without signing
+        run: |
+          set -o pipefail
+          xcodebuild -project ios/SightBridge.xcodeproj -scheme SightBridge -configuration Release \
+            -destination 'generic/platform=iOS' -sdk iphoneos -arch arm64 \
+            -derivedDataPath "$RUNNER_TEMP/sightbridge-derived" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build 2>&1 | tee "$RUNNER_TEMP/ios-build.log"
+      - name: Package unsigned IPA
+        run: |
+          app="$RUNNER_TEMP/sightbridge-derived/Build/Products/Release-iphoneos/SightBridge.app"
+          test -d "$app"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          ditto "$app" "$RUNNER_TEMP/ipa/Payload/SightBridge.app"
+          cd "$RUNNER_TEMP/ipa"
+          /usr/bin/zip -qry "$GITHUB_WORKSPACE/SightBridge-unsigned.ipa" Payload
+          unzip -l "$GITHUB_WORKSPACE/SightBridge-unsigned.ipa" | head
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-build-log
+          path: ${{ runner.temp }}/ios-build.log
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SightBridge-unsigned-iOS
+          path: SightBridge-unsigned.ipa
+          if-no-files-found: error
