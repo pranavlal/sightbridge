@@ -2,7 +2,7 @@
 
 ## Verified cloud build
 
-[GitHub Actions run 50955717594](https://github.com/pranavlal/sightbridge/actions/runs/50955717594) compiled the native app with Xcode 26.6 for `Release-iphoneos` ARM64 and produced an unsigned IPA. Inspection found `com.sightbridge.ios`, iOS 17.2 minimum, and the `MWDATCore`, `MWDATCamera`, and `MWDATMockDevice` frameworks. This verifies compilation and packaging. A later run will verify the updated entitlement source.
+[GitHub Actions run 50956209823](https://github.com/pranavlal/sightbridge/actions/runs/50956209823) compiled the native app with Xcode 26.6 for `Release-iphoneos` ARM64 and produced an unsigned IPA. Inspection found `com.sightbridge.ios`, iOS 17.2 minimum, and the `MWDATCore`, `MWDATCamera`, and `MWDATMockDevice` frameworks. This verifies compilation and packaging with the updated entitlement request. The workflow also checks the bundle identifier, ARM64 executable, and absence of app signing files before uploading the IPA.
 
 ## Free signing and glasses Wi-Fi
 
