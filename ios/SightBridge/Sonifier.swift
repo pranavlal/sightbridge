@@ -11,8 +11,9 @@ final class Sonifier {
     private let sampleRate = 44_100.0
     private var ready = false
 
-    func play(image: UIImage) {
+    func play(image: UIImage, right: UIImage? = nil) {
         guard let pixels = Self.luminance(image) else { return }
+        let rightPixels = right.flatMap(Self.luminance)
         do {
             if !ready {
                 let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
@@ -37,15 +38,26 @@ final class Sonifier {
                 let phaseInColumn = Double(sample % samplesPerColumn) / Double(samplesPerColumn)
                 let envelope = sin(.pi * phaseInColumn)
                 var sum = 0.0
+                var rightSum = 0.0
                 for row in 0..<height {
                     let brightness = Double(pixels[row * width + column]) / 255.0
                     let frequency = 500.0 * pow(10.0, Double(height - 1 - row) / Double(height - 1))
-                    sum += brightness * sin(2 * .pi * frequency * time) / Double(height)
+                    let tone = sin(2 * .pi * frequency * time) / Double(height)
+                    sum += brightness * tone
+                    if let rightPixels {
+                        rightSum += Double(rightPixels[row * width + column]) / 255.0 * tone
+                    }
                 }
-                let position = Double(column) / Double(width - 1)
-                let value = Float(sum * envelope * 0.55)
-                channels[0][sample] = value * Float(sqrt(1 - position))
-                channels[1][sample] = value * Float(sqrt(position))
+                if rightPixels != nil {
+                    // Each ear receives the corresponding rear-camera view.
+                    channels[0][sample] = Float(sum * envelope * 0.55)
+                    channels[1][sample] = Float(rightSum * envelope * 0.55)
+                } else {
+                    let position = Double(column) / Double(width - 1)
+                    let value = Float(sum * envelope * 0.55)
+                    channels[0][sample] = value * Float(sqrt(1 - position))
+                    channels[1][sample] = value * Float(sqrt(position))
+                }
             }
             player.stop()
             player.scheduleBuffer(buffer)

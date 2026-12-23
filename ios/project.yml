@@ -13,6 +13,9 @@ packages:
   MetaWearables:
     url: https://github.com/meta/meta-wearables-dat-ios
     exactVersion: 1.2.0
+  MediaPipe:
+    url: https://github.com/google-ai-edge/mediapipe
+    exactVersion: 1.5.0
 targets:
   SightBridge:
     type: application
@@ -20,6 +23,8 @@ targets:
     sources:
       - path: SightBridge
       - path: Assets.xcassets
+      - path: Models/efficientdet_lite2.tflite
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.sightbridge.ios
@@ -37,6 +42,8 @@ targets:
         product: MWDATCamera
       - package: MetaWearables
         product: MWDATMockDevice
+      - package: MediaPipe
+        product: MediaPipeTasksVision
 schemes:
   SightBridge:
     build:

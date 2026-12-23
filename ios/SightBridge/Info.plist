@@ -30,7 +30,7 @@
   <key>NSBluetoothAlwaysUsageDescription</key><string>Connect to Meta glasses for camera access.</string>
   <key>NSLocalNetworkUsageDescription</key><string>Connect to your glasses over Wi-Fi to receive camera frames.</string>
   <key>NSBonjourServices</key><array><string>_bonjour._tcp</string></array>
-  <key>NSCameraUsageDescription</key><string>Use the phone camera as an optional Meta mock device feed.</string>
+  <key>NSCameraUsageDescription</key><string>Use the rear phone camera for SightBridge when Meta glasses are not connected, including optional stereo vision.</string>
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
   <key>UISupportedInterfaceOrientations</key><array>
     <string>UIInterfaceOrientationPortrait</string>

@@ -21,6 +21,10 @@ jobs:
         run: brew install xcodegen
       - name: Generate project
         run: xcodegen generate --spec ios/project.yml --project ios
+      - name: Verify bundled object model
+        run: |
+          test "$(shasum -a 256 ios/Models/efficientdet_lite2.tflite | cut -d ' ' -f 1)" = \
+            'b3f50554cb0ea559e90328845f7d9ba4d13c8bff372914d24e06bc8bb72fa896'
       - name: Build physical iPhone app without signing
         run: |
           set -o pipefail
@@ -33,6 +37,7 @@ jobs:
         run: |
           app="$RUNNER_TEMP/sightbridge-derived/Build/Products/Release-iphoneos/SightBridge.app"
           test -d "$app"
+          test -f "$app/efficientdet_lite2.tflite"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = 'com.sightbridge.ios'
           test "$(xcrun lipo -archs "$app/SightBridge")" = 'arm64'
           test ! -e "$app/_CodeSignature"
