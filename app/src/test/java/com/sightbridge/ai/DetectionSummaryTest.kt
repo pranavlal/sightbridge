@@ -21,4 +21,17 @@ class DetectionSummaryTest {
     @Test fun emptyResultsDoNotClaimAnEmptyOrSafeScene() {
         assertEquals("No reliable detections in this frame", DetectionSummary.describe(emptyList()))
     }
+
+    @Test fun stainAlertIsQualifiedAndPrecedesSceneDescription() {
+        val cup = LocatedObject("cup", box(.5f))
+        assertEquals("Possible stain on cup. Check whether it needs cleaning; cup in the center",
+            DetectionSummary.describe(listOf(cup), listOf(cup)))
+    }
+
+    @Test fun qualifiesEstimatedDistanceAndOmitsUnavailableValues() {
+        assertEquals("chair in the center, estimated about 1.4 metres away; Unrecognized object on the right",
+            DetectionSummary.describe(listOf(
+                LocatedObject("chair", box(.5f), estimatedDistanceMeters = 1.37f),
+                LocatedObject(null, box(.9f), estimatedDistanceMeters = Float.NaN))))
+    }
 }

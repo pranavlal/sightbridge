@@ -5,6 +5,9 @@
 SightBridge shares a USB webcam or phone-camera feed with The vOICe for Android
 and optionally runs offline object recognition and position cues. A camera
 foreground service keeps user-started processing alive when the dashboard closes.
+While AI is running, it can also speak a qualified possible-stain alert for a
+confirmed object with a sizable warm-colored patch on a light surface. This is
+a limited visual cue, not a general test of whether an object is clean.
 Meta AI glasses can provide the camera feed through the Meta Wearables DAT SDK.
 The configured DAT credentials are merged into the Android manifest during the build. See [changes](CHANGELOG.md), [AI processing](docs/AI_PROCESSING.md),
 and [release readiness](docs/RELEASE_READINESS.md).
@@ -146,10 +149,17 @@ USB webcam support and accessibility verification are documented in [USB camera 
 - **Start AI Processing / Stop AI Processing** control on-device object detection and speech independently of the server.
 
 Both features share the selected camera. Stopping one leaves the other running;
-stopping both releases the camera. AI results list recognized objects and their
-left/center/right and upper/lower positions. Independent detections can announce
+stopping both releases the camera. The MJPEG feed for the vOICe is capped at one
+frame per second while AI can use faster camera frames for motion tracking.
+AI results list recognized objects and their left/center/right and upper/lower
+positions. Independent detections can announce
 an unrecognized object or unidentified visual region when names are unreliable.
-These cues do not establish distance or a safe route, and not every object is detected.
+Confirmed objects can include an approximate distance from the bundled Depth
+Anything V2 indoor model. The estimate can be wrong, especially outdoors; these
+cues do not establish a safe route, and not every object is detected.
+While AI is running, a monocular motion tracker can warn when a confirmed object
+ahead appears to approach quickly. The warning is a visual cue, not a guarantee
+of collision detection; see the limitations in [AI processing](docs/AI_PROCESSING.md).
 See [AI processing](docs/AI_PROCESSING.md) for the model and validation details.
 
 When TalkBack or another spoken-feedback service is enabled, SightBridge sends

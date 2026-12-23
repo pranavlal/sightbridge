@@ -21,8 +21,8 @@ android {
         applicationId = "com.sightbridge"
         minSdk = 36
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.2.0"
+        versionCode = 11
+        versionName = "1.3.0"
         manifestPlaceholders["appLabel"] = "@string/app_name"
         manifestPlaceholders["mwdat_application_id"] = wearablesProperty("mwdatApplicationId")
         manifestPlaceholders["mwdat_client_token"] = wearablesProperty("mwdatClientToken")

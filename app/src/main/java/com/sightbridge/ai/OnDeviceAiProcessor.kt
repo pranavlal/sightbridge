@@ -16,6 +16,7 @@ import com.google.mediapipe.tasks.vision.objectdetector.ObjectDetector
 import com.google.mediapipe.tasks.vision.core.RunningMode
 import com.sightbridge.core.model.CameraFrame
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -38,6 +39,8 @@ data class AiStatus(
     val localizationReady: Boolean = false,
     val localizationWarning: String? = null,
     val objects: List<LocatedObject> = emptyList(),
+    val lastAnalysisMs: Long = 0,
+    val collisionAlert: String? = null,
     val error: String? = null
 )
 
@@ -50,12 +53,18 @@ class OnDeviceAiProcessor(private val context: Context,
                           private val modelAssetPath: String = "efficientdet_lite2.tflite") {
     private val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
+    private val motionDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val motionScope = CoroutineScope(SupervisorJob() + motionDispatcher)
+    private val motionFrames = Channel<MonocularCollisionTracker.Frame>(Channel.CONFLATED)
+    private val motionTracker = MonocularCollisionTracker()
     private val mutableStatus = MutableStateFlow(AiStatus())
     val status = mutableStatus.asStateFlow()
     private var detector: ObjectDetector? = null
     private var localizer: OnDeviceObjectLocalizer? = null
     private var foregroundDetector: ForegroundRegionDetector? = null
+    private var depthEstimator: MetricDepthEstimator? = null
     private val recognition = RecognitionFusion()
+    private val stainDetector = SurfaceStainDetector()
     @Volatile private var confirmationNeeded = false
     @Volatile private var confirmationChecksRemaining = 0
     private var speech: TextToSpeech? = null
@@ -64,9 +73,41 @@ class OnDeviceAiProcessor(private val context: Context,
     private var work: Job? = null
     private val busy = AtomicBoolean(false)
     private var lastSampleMs = Long.MIN_VALUE
+    @Volatile private var lastMotionSampleNanos = Long.MIN_VALUE
     private val sceneGate = SceneChangeGate()
     private var lastSpeechMs = 0L
     private var lastSpoken = ""
+    private val motionWork = motionScope.launch {
+        var lastMotionFrameMs = 0L
+        while (isActive) {
+            val received = withTimeoutOrNull(400) { motionFrames.receiveCatching() }
+            if (received == null) {
+                if (lastMotionFrameMs > 0 && SystemClock.elapsedRealtime() - lastMotionFrameMs > 1_400) {
+                    mutableStatus.update { if (it.collisionAlert != null) it.copy(collisionAlert = null) else it }
+                }
+                continue
+            }
+            val frame = received.getOrNull() ?: break
+            lastMotionFrameMs = SystemClock.elapsedRealtime()
+            if (!mutableStatus.value.running) { motionTracker.reset(); continue }
+            val result = try { motionTracker.update(frame) }
+                catch (e: Exception) {
+                    motionTracker.reset()
+                    android.util.Log.w("SightBridgeAI", "Motion tracking failed", e)
+                    MonocularCollisionTracker.Result()
+                }
+            mutableStatus.update { if (it.running && it.collisionAlert != result.alert)
+                it.copy(collisionAlert = result.alert) else it }
+            if (result.announce && result.alert != null) withContext(Dispatchers.Main) {
+                if (mutableStatus.value.running && mutableStatus.value.collisionAlert == result.alert) {
+                    if (speakDescription(result.alert)) {
+                        lastSpoken = result.alert
+                        lastSpeechMs = SystemClock.elapsedRealtime()
+                    }
+                }
+            }
+        }
+    }
 
     suspend fun start(): Result<Unit> = runCatching {
         withContext(dispatcher) {
@@ -78,10 +119,19 @@ class OnDeviceAiProcessor(private val context: Context,
             }
             if (localizer == null) localizer = OnDeviceObjectLocalizer()
             if (foregroundDetector == null) foregroundDetector = ForegroundRegionDetector(context)
+            if (depthEstimator == null) depthEstimator = try {
+                MetricDepthEstimator(context)
+            } catch (e: Exception) {
+                android.util.Log.w("SightBridgeAI", "Metric depth model unavailable", e)
+                null
+            }
             recognition.reset()
+            stainDetector.reset()
         }
         val speechReady = initialiseSpeech()
+        withContext(motionDispatcher) { motionTracker.reset() }
         lastSampleMs = Long.MIN_VALUE
+        lastMotionSampleNanos = Long.MIN_VALUE
         sceneGate.reset()
         confirmationNeeded = false
         confirmationChecksRemaining = 0
@@ -145,8 +195,10 @@ class OnDeviceAiProcessor(private val context: Context,
     /** Called by the single camera collector before transferring the original to HTTP. */
     @Synchronized
     fun offer(frame: CameraFrame) {
+        if (!mutableStatus.value.running) return
+        offerMotion(frame)
         val now = SystemClock.elapsedRealtime()
-        if (!mutableStatus.value.running || (lastSampleMs != Long.MIN_VALUE && now - lastSampleMs < 250) || !busy.compareAndSet(false, true)) return
+        if ((lastSampleMs != Long.MIN_VALUE && now - lastSampleMs < 250) || !busy.compareAndSet(false, true)) return
         lastSampleMs = now
         val luma: IntArray
         val geometry = "${frame.source}:${frame.width}x${frame.height}:${frame.rotationDegrees}"
@@ -223,19 +275,40 @@ class OnDeviceAiProcessor(private val context: Context,
                 }
                 val foregroundMs = SystemClock.elapsedRealtime() - foregroundStart
                 val fused = recognition.update(observations, boxes, SystemClock.elapsedRealtime(), geometry, visualBoxes)
-                confirmationNeeded = fused.needsConfirmation
+                val objectsWithDepth = if (fused.objects.isEmpty() || depthEstimator == null) fused.objects else try {
+                    checkNotNull(depthEstimator).estimate(input, fused.objects)
+                } catch (e: Exception) {
+                    android.util.Log.w("SightBridgeAI", "Metric depth estimate unavailable", e)
+                    depthEstimator?.close()
+                    depthEstimator = null
+                    fused.objects
+                }
+                val stains = try {
+                    val stainThumbnail = Bitmap.createScaledBitmap(input, 160, 120, true)
+                    try {
+                        val stainPixels = IntArray(160 * 120)
+                        stainThumbnail.getPixels(stainPixels, 0, 160, 0, 0, 160, 120)
+                        stainDetector.analyze(stainPixels, 160, 120, objectsWithDepth,
+                            SystemClock.elapsedRealtime(), geometry)
+                    } finally { if (stainThumbnail !== input) stainThumbnail.recycle() }
+                } catch (e: Exception) {
+                    stainDetector.reset()
+                    android.util.Log.w("SightBridgeAI", "Stain check failed", e)
+                    SurfaceStainDetector.Result(emptyList(), false)
+                }
+                confirmationNeeded = fused.needsConfirmation || stains.needsConfirmation
                 // At most two follow-up analyses per scene/refresh, including static scenes.
                 confirmationChecksRemaining = if (decision == SceneChangeGate.Decision.CONFIRMATION_CHECK)
                     (confirmationChecksRemaining - 1).coerceAtLeast(0) else 2
                 sceneGate.markAnalyzed(luma, geometry, now)
-                val checking = fused.objects.isEmpty() && fused.needsConfirmation && confirmationChecksRemaining > 0
-                val description = if (checking) "Checking objects" else DetectionSummary.describe(fused.objects)
+                val checking = objectsWithDepth.isEmpty() && fused.needsConfirmation && confirmationChecksRemaining > 0
+                val description = if (checking) "Checking objects" else DetectionSummary.describe(objectsWithDepth, stains.stained)
                 if (mutableStatus.value.running) {
                     mutableStatus.update { it.copy(processedFrames = it.processedFrames + 1,
                         description = description, inferenceMs = SystemClock.elapsedRealtime() - start,
                         recognitionMs = recognitionMs, localizationMs = localizationMs, foregroundMs = foregroundMs,
                         localizationReady = localizationWarning == null, localizationWarning = localizationWarning,
-                        objects = fused.objects,
+                        objects = objectsWithDepth, lastAnalysisMs = SystemClock.elapsedRealtime(),
                         inferenceTrigger = when (decision) {
                             SceneChangeGate.Decision.INITIAL -> "First frame"
                             SceneChangeGate.Decision.SCENE_CHANGE -> "Scene changed"
@@ -244,8 +317,11 @@ class OnDeviceAiProcessor(private val context: Context,
                         }, error = if (it.speechReady) null else it.error) }
                     withContext(Dispatchers.Main) {
                         val current = SystemClock.elapsedRealtime()
-                        if (mutableStatus.value.running && !checking &&
-                            current - lastSpeechMs >= 6_000 && (description != lastSpoken || current - lastSpeechMs >= 15_000)) {
+                        val newStainAlert = stains.stained.isNotEmpty() && description != lastSpoken &&
+                            current - lastSpeechMs >= 3_000
+                        if (mutableStatus.value.running && mutableStatus.value.collisionAlert == null && !checking &&
+                            (newStainAlert || (current - lastSpeechMs >= 6_000 &&
+                                (description != lastSpoken || current - lastSpeechMs >= 15_000)))) {
                             val accepted = speakDescription(description)
                             if (accepted) { lastSpoken = description; lastSpeechMs = current }
                         }
@@ -266,12 +342,52 @@ class OnDeviceAiProcessor(private val context: Context,
         }
     }
 
+    /** Copies only a small grayscale snapshot before the camera frame changes ownership. */
+    private fun offerMotion(frame: CameraFrame) {
+        if (frame.metadata.isSimulated) return
+        val snapshot = mutableStatus.value
+        if (snapshot.objects.isEmpty() || snapshot.lastAnalysisMs == 0L ||
+            SystemClock.elapsedRealtime() - snapshot.lastAnalysisMs > 7_000) return
+        val nanos = frame.acquisitionTimestampNanos
+        if (lastMotionSampleNanos != Long.MIN_VALUE && nanos - lastMotionSampleNanos < 50_000_000) return
+        lastMotionSampleNanos = nanos
+        var scaled: Bitmap? = null
+        var rotated: Bitmap? = null
+        try {
+            val scale = 160f / maxOf(frame.bitmap.width, frame.bitmap.height)
+            scaled = Bitmap.createScaledBitmap(frame.bitmap,
+                maxOf(1, (frame.bitmap.width * scale).toInt()),
+                maxOf(1, (frame.bitmap.height * scale).toInt()), true)
+            val rotation = ((frame.rotationDegrees % 360) + 360) % 360
+            val upright = if (rotation == 0) scaled else Bitmap.createBitmap(scaled, 0, 0,
+                scaled.width, scaled.height, Matrix().apply { postRotate(rotation.toFloat()) }, true)
+                .also { rotated = it }
+            val pixels = IntArray(upright.width * upright.height)
+            upright.getPixels(pixels, 0, upright.width, 0, 0, upright.width, upright.height)
+            val luma = IntArray(pixels.size) { i ->
+                val pixel = pixels[i]
+                (77 * (pixel ushr 16 and 255) + 150 * (pixel ushr 8 and 255) +
+                    29 * (pixel and 255)) ushr 8
+            }
+            motionFrames.trySend(MonocularCollisionTracker.Frame(luma, upright.width, upright.height,
+                nanos / 1_000_000, "${frame.source}:${frame.width}x${frame.height}:${frame.rotationDegrees}",
+                snapshot.objects, snapshot.processedFrames,
+                SystemClock.elapsedRealtime() - snapshot.lastAnalysisMs))
+        } catch (e: Exception) {
+            android.util.Log.w("SightBridgeAI", "Motion frame sampling failed", e)
+        } finally {
+            rotated?.recycle()
+            if (scaled !== frame.bitmap) scaled?.recycle()
+        }
+    }
+
     suspend fun stop() {
         val pending = synchronized(this) {
-            mutableStatus.value = mutableStatus.value.copy(running = false, description = "AI stopped")
+            mutableStatus.value = mutableStatus.value.copy(running = false, description = "AI stopped", collisionAlert = null)
             work.also { work = null }
         }
         pending?.cancelAndJoin()
+        withContext(motionDispatcher) { motionTracker.reset() }
         withContext(Dispatchers.Main) { speech?.stop() }
     }
 
@@ -281,10 +397,16 @@ class OnDeviceAiProcessor(private val context: Context,
             detector?.close(); detector = null
             localizer?.close(); localizer = null
             foregroundDetector?.close(); foregroundDetector = null
+            depthEstimator?.close(); depthEstimator = null
             recognition.reset()
+            stainDetector.reset()
         }
         withContext(Dispatchers.Main) { speech?.shutdown(); speech = null; ttsReady = false }
         scope.cancel()
+        motionFrames.close()
+        motionWork.cancelAndJoin()
+        motionScope.cancel()
         dispatcher.close()
+        motionDispatcher.close()
     }
 }

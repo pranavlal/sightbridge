@@ -26,7 +26,8 @@ data class ObjectBox(val left: Float, val top: Float, val right: Float, val bott
 }
 
 data class RecognitionObservation(val label: String, val score: Float, val box: ObjectBox)
-data class LocatedObject(val label: String?, val box: ObjectBox, val visualRegion: Boolean = false)
+data class LocatedObject(val label: String?, val box: ObjectBox, val visualRegion: Boolean = false,
+                         val estimatedDistanceMeters: Float? = null)
 data class RecognitionResult(val objects: List<LocatedObject>, val needsConfirmation: Boolean)
 
 /**

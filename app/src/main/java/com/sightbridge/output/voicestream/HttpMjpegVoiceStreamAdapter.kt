@@ -29,6 +29,8 @@ class HttpMjpegVoiceStreamAdapter(
     private var activeConfig = VoiceStreamConfig()
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private var consumerJob: Job? = null
+    private val admissionLock = Any()
+    private var lastAcceptedNanos = Long.MIN_VALUE
 
     override val droppedFramesCount: Long
         get() = frameBuffer.droppedFramesCount
@@ -60,17 +62,27 @@ class HttpMjpegVoiceStreamAdapter(
             return startResult
         }
 
-        _state.value = VoiceStreamState.STREAMING
+        synchronized(admissionLock) {
+            lastAcceptedNanos = Long.MIN_VALUE
+            _state.value = VoiceStreamState.STREAMING
+        }
 
-        // Launch background consumer loop to poll latest frames asynchronously
+        // Pace the encoded stream as well as admission, including after a slow encode.
         consumerJob = scope.launch {
             try {
+                var nextOutputNanos = 0L
                 while (isActive && _state.value == VoiceStreamState.STREAMING) {
+                    val waitNanos = nextOutputNanos - System.nanoTime()
+                    if (waitNanos > 0) {
+                        delay((waitNanos + 999_999L) / 1_000_000L)
+                        continue
+                    }
                     val frame = frameBuffer.poll()
                     if (frame != null) {
                         try {
                             val jpegBytes = jpegEncoder(frame, activeConfig.jpegQuality)
                             server.pushJpegFrame(jpegBytes)
+                            nextOutputNanos = System.nanoTime() + FRAME_INTERVAL_NANOS
                             healthWatchdog?.recordHeartbeat("VoiceStreamAdapter", "Frame ${frame.frameId}")
                         } finally {
                             frame.bitmap.recycle()
@@ -89,22 +101,29 @@ class HttpMjpegVoiceStreamAdapter(
         return Result.success(Unit)
     }
 
-    override suspend fun submitFrame(frame: CameraFrame): Result<Unit> {
-        if (_state.value != VoiceStreamState.STREAMING) {
-            return Result.failure(IllegalStateException("Adapter not streaming"))
+    override suspend fun submitFrame(frame: CameraFrame): Result<Unit> = synchronized(admissionLock) {
+        if (_state.value != VoiceStreamState.STREAMING)
+            return@synchronized Result.failure(IllegalStateException("Adapter not streaming"))
+        val now = System.nanoTime()
+        val last = lastAcceptedNanos
+        if (last != Long.MIN_VALUE && now >= last && now - last < FRAME_INTERVAL_NANOS) {
+            frame.bitmap.recycle()
+            return@synchronized Result.success(Unit)
         }
-
-        // Strictly non-blocking submission to latest-frame buffer
+        lastAcceptedNanos = now
         frameBuffer.offer(frame)
-        return Result.success(Unit)
+        Result.success(Unit)
     }
 
     override suspend fun stop(): Result<Unit> {
+        synchronized(admissionLock) {
+            _state.value = VoiceStreamState.STOPPED
+            lastAcceptedNanos = Long.MIN_VALUE
+        }
         consumerJob?.cancelAndJoin()
         consumerJob = null
         mjpegServer?.stop()
         frameBuffer.clear()
-        _state.value = VoiceStreamState.STOPPED
         return Result.success(Unit)
     }
 
@@ -120,5 +139,9 @@ class HttpMjpegVoiceStreamAdapter(
     override suspend fun release() {
         stop()
         scope.cancel()
+    }
+
+    private companion object {
+        const val FRAME_INTERVAL_NANOS = 1_000_000_000L
     }
 }

@@ -2,6 +2,7 @@ package com.sightbridge.pipeline
 
 import com.sightbridge.ai.OnDeviceAiProcessor
 import com.sightbridge.camera.api.CameraSource
+import com.sightbridge.camera.api.StreamConfig
 import com.sightbridge.core.health.HealthWatchdog
 import com.sightbridge.core.model.CameraSourceState
 import com.sightbridge.output.voicestream.HttpMjpegVoiceStreamAdapter
@@ -94,7 +95,9 @@ class PipelineController(
                 if (media.submitFrame(frame).isFailure) frame.bitmap.recycle()
             }
         }
-        source.startStreaming().getOrThrow()
+        val targetFps = (source.capabilities.supportedFrameRates.filter { it > 0 }.maxOrNull() ?: 30)
+            .coerceAtMost(30)
+        source.startStreaming(StreamConfig(targetFps = targetFps)).getOrThrow()
     }
 
     suspend fun startMedia(config: VoiceStreamConfig) = command {

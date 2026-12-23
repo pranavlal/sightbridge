@@ -3,7 +3,13 @@ package com.sightbridge.camera.phone
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.util.Range
 import android.util.Size
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.*
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
@@ -38,9 +44,22 @@ class CameraXPhoneSource(
     private val _frames = MutableSharedFlow<CameraFrame>(extraBufferCapacity = 1)
     override val frames: SharedFlow<CameraFrame> = _frames.asSharedFlow()
 
-    override val capabilities: CameraCapabilities = CameraCapabilities(
+    private val availableFpsRanges: List<Range<Int>> by lazy {
+        runCatching {
+            val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val backCamera = manager.cameraIdList.firstOrNull { id ->
+                manager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) ==
+                    CameraCharacteristics.LENS_FACING_BACK
+            } ?: return@runCatching emptyList()
+            manager.getCameraCharacteristics(backCamera)
+                .get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)?.toList().orEmpty()
+        }.getOrDefault(emptyList())
+    }
+
+    override val capabilities: CameraCapabilities get() = CameraCapabilities(
         supportedResolutions = listOf(Pair(1280, 720), Pair(1920, 1080)),
-        supportedFrameRates = listOf(30),
+        supportedFrameRates = availableFpsRanges.map { it.upper }.filter { it in 1..60 }
+            .distinct().ifEmpty { listOf(30) },
         supportsHardwareAcceleration = true,
         isSimulated = false
     )
@@ -91,13 +110,14 @@ class CameraXPhoneSource(
         return Result.success(Unit)
     }
 
+    @ExperimentalCamera2Interop
     fun bindCameraToLifecycle(lifecycleOwner: LifecycleOwner, config: StreamConfig = StreamConfig()): Result<Unit> {
         this.activeLifecycleOwner = lifecycleOwner
         val provider = cameraProvider ?: return Result.failure(IllegalStateException("CameraProvider not initialised"))
         provider.unbindAll()
 
         val cameraSelector = CameraSelector.DEFAULT_BACK_CAMERA
-        val imageAnalysis = ImageAnalysis.Builder()
+        val analysisBuilder = ImageAnalysis.Builder()
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setResolutionSelector(
                 ResolutionSelector.Builder()
@@ -109,7 +129,11 @@ class CameraXPhoneSource(
                     )
                     .build()
             )
-            .build()
+        availableFpsRanges.filter { config.targetFps in it.lower..it.upper }
+            .minWithOrNull(compareBy<Range<Int>> { it.upper - it.lower }.thenBy { it.upper })
+            ?.let { Camera2Interop.Extender(analysisBuilder)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, it) }
+        val imageAnalysis = analysisBuilder.build()
 
         imageAnalysis.setAnalyzer(cameraExecutor) { imageProxy ->
             try {

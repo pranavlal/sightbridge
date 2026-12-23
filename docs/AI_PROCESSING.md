@@ -6,6 +6,9 @@ collector. AI samples receive a private bitmap copy before the original is passe
 to the media server. With AI alone the originals are recycled after sampling;
 with media enabled the existing media frame buffer owns the originals. The camera
 stops only when neither consumer remains active. Camera disconnects stop both.
+The MJPEG media server accepts and encodes at most one frame per second for the
+vOICe. Skipped camera frames are recycled immediately. AI and its motion tracker
+continue to use the faster camera stream while media output is active.
 
 ## Background operation
 
@@ -63,6 +66,7 @@ is intentionally idle. Camera frames continue flowing to the media server.
 These thresholds are initial defaults, not guarantees: low-contrast, very small,
 or color-only changes may be missed until the periodic refresh. They can be tuned
 using representative webcam footage.
+
 The classifier returns up to 15 candidates above score 0.5. Speaking a name
 requires score ≥0.75 and two consecutive spatially matching observations. Toilet
 requires ≥0.9 and three observations because chairs were reported as toilets.
@@ -101,12 +105,72 @@ All position cues require two spatially matching observations. Boxes overlapping
 reliably named objects and duplicate region proposals are suppressed. Up to three
 descriptions are spoken, reserving a slot for an unfamiliar region when one exists.
 Horizontal and vertical thirds refer to the upright image, matching the vOICe
-view; no distances are inferred. Examples: "chair on the left", "Unrecognized
+view. Examples: "chair on the left", "Unrecognized
 object in the lower right", or "Unidentified region on the left" for segmentation.
 The segmentation wording deliberately avoids claiming a recognized object.
 Detector errors preserve named recognition and show a position-cue warning.
 
+## Approximate depth for confirmed objects
+
+Depth Anything V2 Small metric indoor (Hypersim) runs locally through ONNX Runtime
+on an upright, aspect-preserving 252×252 letterboxed image. Its depth map is
+sampled near the middle of each named or ML Kit object box that has already
+passed the two-frame recognition or position confirmation; saliency-only regions
+do not receive distance values. A median and spread check suppress invalid
+or highly inconsistent values. Spoken descriptions qualify the result as an
+estimate, for example, "chair in the center, estimated about 1.4 metres away."
+The model does not create object detections, names, free-path claims, or collision
+alerts. If it fails, the existing position descriptions continue.
+
+Official checkpoint and model code:
+https://huggingface.co/depth-anything/Depth-Anything-V2-Metric-Hypersim-Small
+https://github.com/DepthAnything/Depth-Anything-V2
+The Apache-2.0 license is retained in `DEPTH_ANYTHING_V2_LICENSE.txt`.
+Checkpoint SHA-256: `b782898d8a3e8be1f639de33837ed85e9b4b73e40f8f5e5cd99067588d722545`.
+Bundled ONNX SHA-256: `1472703d90405443b11d3ba30a67be88eb82e273dcd58b449b709808d178f4ed`.
+The ONNX export uses fixed 252×252 input, ImageNet normalization, and a 20 m
+maximum output. The source export was made from the official metric model at
+commit `a561b849ebae10a6f5ef49e26c83cbbcd36c71bf`.
+
+Hypersim is an indoor training domain. Camera viewpoint, lens, lighting,
+transparent objects, stairs, floor edges, and outdoor scenes can cause large
+scale errors. There is no measured calibration or field accuracy result for
+SightBridge's phone or glasses cameras yet. The number is supplementary context,
+not a measured clearance, stopping distance, or assurance of a safe route.
+
+## Monocular collision cue
+
+While AI runs, a separate motion worker samples small upright grayscale copies
+of camera frames at up to 20 samples per second. The camera stream requests the
+fastest advertised frame rate up to 30 fps; actual delivery may be lower. The
+worker discards old queued samples instead of delaying a current warning or the
+MJPEG stream. It tracks textured points in a confirmed object region ahead and
+compares their horizontal and vertical expansion over several frames. A warning
+requires sustained expansion consistent with an approximate time to contact below
+two seconds. It is spoken through the same TalkBack or offline TTS route and shown
+in the AI card as "Caution. Possible collision ... ahead." Warnings have a
+five-second speech cooldown. The mock camera never produces collision warnings.
+
+This cue uses relative image motion, not stereo or metric distance. It needs a
+recent confirmed object and enough stable visual texture. Head turns, camera
+shake, zoom, moving objects, poor lighting, transparent barriers, and missing
+object detections can cause false or missed alerts. It does not detect all hazards
+or establish a safe path. Thresholds are provisional until real walking footage
+has been measured for warning time, misses, and false alerts per walking minute.
+
 ## Speech
+
+AI also checks confirmed object boxes for sizable red, yellow, or brown patches
+on a mostly light, neutral surface. A possible stain must appear in two matching
+analyses before the existing AI speech route announces it. The alert starts
+"Possible stain on [object]. Check whether it needs cleaning" and appears in the
+same result text; there is no separate mode, capture action, image upload, or
+calibration control. A new stain alert can interrupt the usual six-second speech
+interval after three seconds. This color cue cannot identify general dirt,
+microbes, blood, or feces, and colored designs and lighting can cause false
+alerts or missed stains. It does not announce that an object is clean.
+The color-cue idea was adapted from
+[Accessible Hygiene Helper](https://github.com/PattyBule/accessible-hygiene-helper).
 
 When TalkBack or another spoken-feedback accessibility service is enabled, AI
 descriptions are sent as accessibility announcements for the screen reader to
@@ -124,8 +188,9 @@ If speech is unavailable, results remain visible and the UI explains how to
 select a downloaded text-to-speech voice. Inference errors are shown rather than replaced
 with simulated detections.
 
-AI recognizes the model's supported object classes; it does not infer depth,
-describe arbitrary scenes, identify every obstacle, or declare a route safe.
+AI recognizes the model's supported object classes and estimates depth for
+confirmed regions; it does not describe arbitrary scenes, identify every
+obstacle, or declare a route safe.
 An empty result says “No reliable detections in this frame.” While confirmation
 is pending, "Checking objects" is displayed and not spoken. Neither message means
 the image is empty.
@@ -153,6 +218,9 @@ JVM tests cover conservative naming, spatial/temporal confirmation, invalid and
 low-score observations, mixed known/unknown scenes, segmentation-mask filtering,
 description positions, duplicate suppression,
 empty-result wording, camera identification, server behavior, and contrast.
+Synthetic motion tests check that sustained expansion alerts while translation,
+still frames, slow expansion, stale detections, and off-path objects do not. These
+tests do not measure performance or reliability on real walking footage.
 Device tests cover conditional URL visibility, clipboard contents, accessible controls,
 foreground-service capture with the dashboard destroyed, activity recreation,
 independent AI/media operation, notification stop handling,

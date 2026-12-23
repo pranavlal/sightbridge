@@ -323,6 +323,9 @@ fun SightBridgeDashboard(
                         Text("Stop AI Processing")
                     }
                     if (pipeline.aiRunning) {
+                        aiStatus.collisionAlert?.let { alert ->
+                            Text(alert, color = MaterialTheme.colorScheme.error)
+                        }
                         Text(aiStatus.description)
                         aiStatus.localizationWarning?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                         if (!aiStatus.speechReady) Text("Speech unavailable. Choose a downloaded text-to-speech voice in Android settings.", color = MaterialTheme.colorScheme.error)
