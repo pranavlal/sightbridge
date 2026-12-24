@@ -43,7 +43,7 @@ jobs:
       - name: Run unit tests and build debug APK
         run: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
       - name: Verify depth model in APK
-        run: unzip -Z1 app/build/outputs/apk/debug/sightbridge.apk | rg '^assets/depth_anything_v2_metric_indoor_252\.onnx$'
+        run: unzip -Z1 app/build/outputs/apk/debug/sightbridge.apk | grep -Fx 'assets/depth_anything_v2_metric_indoor_252.onnx'
       - uses: actions/upload-artifact@v4
         if: always()
         with:
